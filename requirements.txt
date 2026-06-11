@@ -1,0 +1,4 @@
+numpy
+gensim
+umap-learn
+scikit-learn

@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Vault Galaxy</title>
+<style>
+  html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#020205; }
+  canvas { display:block; }
+  #info {
+    position: fixed; top: 16px; left: 20px;
+    font: 11px/1.6 "Segoe UI", sans-serif; color: rgba(180,175,200,0.4);
+    letter-spacing: 0.06em; pointer-events: none; user-select: none;
+  }
+  #info b { color: rgba(220,210,190,0.75); font-weight: 500; }
+  #hoverlabel {
+    position: fixed; pointer-events: none; user-select: none;
+    font: 13px/1.3 "Segoe UI", sans-serif; color: rgba(240,234,220,0.95);
+    text-shadow: 0 0 8px rgba(0,0,0,0.9); display: none;
+    transform: translate(12px, -50%);
+  }
+  #detail {
+    position: fixed; bottom: 18px; left: 20px;
+    font: 12px/1.5 "Segoe UI", sans-serif; color: rgba(225,215,190,0.8);
+    pointer-events: none; user-select: none;
+  }
+  #panel {
+    position: fixed; top: 16px; right: 20px; text-align: right;
+    font: 11px/2.0 "Segoe UI", sans-serif; color: rgba(180,175,200,0.4);
+    letter-spacing: 0.06em; user-select: none;
+  }
+  #panel label { display: block; }
+  #panel input {
+    width: 52px; margin-left: 10px; text-align: right;
+    background: transparent; border: none;
+    border-bottom: 1px solid rgba(180,175,200,0.18);
+    font: 11px "Segoe UI", sans-serif; color: rgba(220,210,190,0.75);
+    outline: none; padding: 1px 2px;
+  }
+  #recbtn {
+    margin-top: 10px; padding: 4px 14px; cursor: pointer;
+    background: transparent; border: 1px solid rgba(180,175,200,0.2);
+    border-radius: 3px; font: 11px "Segoe UI", sans-serif;
+    color: rgba(220,210,190,0.7); letter-spacing: 0.08em;
+    transition: border-color 0.3s, color 0.3s;
+  }
+  #recbtn:hover { border-color: rgba(220,180,160,0.5); color: rgba(240,200,170,0.95); }
+  #recbtn.active { border-color: rgba(220,100,100,0.6); color: rgba(255,130,130,0.9); }
+</style>
+</head>
+<body>
+<div id="info"></div>
+<div id="hoverlabel"></div>
+<div id="detail"></div>
+<div id="panel"></div>
+
+<script src="https://unpkg.com/three@0.128.0/build/three.min.js"></script>
+<script src="https://unpkg.com/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+<script src="https://unpkg.com/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+<script src="https://unpkg.com/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+<script src="https://unpkg.com/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+<script src="https://unpkg.com/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+<script src="https://unpkg.com/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+<script src="vault_graph.js" onerror="void 0"></script>
+
+<script>
+"use strict";
+
+// ================= Tunable parameters ===========================
+// Edited live from the panel on the right. These are the defaults.
+const PARAMS = {
+  bloomStrength: { v: 1.25, label: "bloom strength" },
+  bloomRadius:   { v: 0.55, label: "bloom radius" },
+  starBoost:     { v: 2.2,  label: "hover star boost" },
+  threadBoost:   { v: 9.0,  label: "hover thread boost" },
+  threadBase:    { v: 0.055,label: "thread opacity" },
+  breathe:       { v: 0.18, label: "breathe depth" },
+  ease:          { v: 0.07, label: "glow ease" },
+  orbitSpeed:    { v: 0.9,  label: "orbit speed" },
+  capSeconds:    { v: 30,   label: "capture seconds" },
+  capHeight:     { v: 1080, label: "capture height" }
+};
+
+// ================= Data (real vault or 3D demo) =================
+let DATA;
+if (typeof VAULT_DATA !== "undefined") {
+  DATA = VAULT_DATA;
+} else {
+  const nodes = [], edges = [];
+  const clusters = 6;
+  let id = 0;
+  for (let c = 0; c < clusters; c++) {
+    const cx = (Math.random() - 0.5) * 1.5,
+          cy = (Math.random() - 0.5) * 1.2,
+          cz = (Math.random() - 0.5) * 1.5;
+    const hue = c / clusters;
+    const n = 22 + (Math.random() * 20 | 0);
+    for (let i = 0; i < n; i++) {
+      const h = (hue + (Math.random() - 0.5) * 0.08 + 1) % 1;
+      const col = new THREE.Color().setHSL(h, 0.65, 0.6);
+      nodes.push({
+        id: "note-" + (++id), folder: "demo",
+        x: cx + (Math.random() - 0.5) * 0.55,
+        y: cy + (Math.random() - 0.5) * 0.45,
+        z: cz + (Math.random() - 0.5) * 0.55,
+        c: col.getHexString(),
+        in: Math.random() < 0.1 ? 8 + (Math.random() * 16 | 0) : (Math.random() * 4 | 0),
+        out: Math.random() * 5 | 0,
+        words: 100 + (Math.random() * 2400 | 0), age_days: Math.random() * 400
+      });
+    }
+  }
+  for (let i = 0; i < nodes.length; i++) {
+    const k = 1 + (Math.random() * 3 | 0);
+    for (let j = 0; j < k; j++) {
+      const t = Math.random() < 0.85
+        ? nodes[Math.max(0, Math.min(nodes.length - 1, i + ((Math.random() * 24 | 0) - 12)))]
+        : nodes[Math.random() * nodes.length | 0];
+      if (t && t.id !== nodes[i].id) edges.push([nodes[i].id, t.id]);
+    }
+  }
+  // demo flavor tags: clustered together, linked to many notes
+  const tagNames = ["chocolate","jasmine","bergamot","stonefruit","molasses",
+                    "lemongrass","cacao","floral","smoky","berry"];
+  const tc = [0.9, 0.85, -0.9];
+  tagNames.forEach((t, k) => {
+    const col = new THREE.Color().setHSL((0.06 + k * 0.07) % 1, 0.7, 0.6);
+    const tag = {
+      id: "#" + t, folder: "(tag)", type: "tag",
+      x: tc[0] + (Math.random() - 0.5) * 0.7,
+      y: tc[1] + (Math.random() - 0.5) * 0.55,
+      z: tc[2] + (Math.random() - 0.5) * 0.7,
+      c: col.getHexString(),
+      in: 4 + (Math.random() * 18 | 0), out: 0, words: 0, age_days: 0
+    };
+    nodes.push(tag);
+    for (let u = 0; u < tag.in; u++) {
+      const n = nodes[(Math.random() * (nodes.length - tagNames.length)) | 0];
+      if (n && n.type !== "tag") edges.push([n.id, tag.id]);
+    }
+  });
+  DATA = { nodes, edges, generated: "demo data" };
+}
+
+const N = DATA.nodes.length;
+const byId = {};
+DATA.nodes.forEach((n, i) => { n._i = i; byId[n.id] = n; });
+const EDGES = DATA.edges.map(([a, b]) => [byId[a], byId[b]]).filter(([a, b]) => a && b);
+const neighbors = DATA.nodes.map(() => new Set());
+EDGES.forEach(([a, b]) => { neighbors[a._i].add(b._i); neighbors[b._i].add(a._i); });
+
+document.getElementById('info').innerHTML =
+  "<b>" + N + "</b> notes · <b>" + EDGES.length + "</b> links · " + DATA.generated +
+  "<br>drag to orbit · scroll to dolly · hover a star · R to capture";
+
+// ================= Control panel ================================
+const panel = document.getElementById('panel');
+for (const key in PARAMS) {
+  const p = PARAMS[key];
+  const label = document.createElement('label');
+  label.textContent = p.label;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.value = p.v;
+  input.addEventListener('change', () => {
+    const n = parseFloat(input.value);
+    if (!isNaN(n)) { p.v = n; onParamChange(key); }
+    input.value = p.v;
+    input.blur();
+  });
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') input.blur(); });
+  label.appendChild(input);
+  panel.appendChild(label);
+}
+function onParamChange(key) {
+  if (key === 'bloomStrength') bloom.strength = PARAMS.bloomStrength.v;
+  if (key === 'bloomRadius')   bloom.radius   = PARAMS.bloomRadius.v;
+  if (key === 'threadBase')    edgeMat.uniforms.uBase.value = PARAMS.threadBase.v;
+  if (key === 'breathe')       noteMat.uniforms.uBreathe.value = PARAMS.breathe.v;
+}
+const recBtn = document.createElement('button');
+recBtn.id = 'recbtn'; recBtn.textContent = 'rec';
+recBtn.addEventListener('click', () => startCapture());
+panel.appendChild(recBtn);
+
+// ================= Renderer / scene =============================
+const SCALE = 140;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x020205);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 4000);
+
+// ================= Note point cloud =============================
+const positions = new Float32Array(N * 3);
+const colors    = new Float32Array(N * 3);
+const sizes     = new Float32Array(N);
+const seeds     = new Float32Array(N);
+const tagFlags  = new Float32Array(N);
+const lums      = new Float32Array(N).fill(1);   // current luminosity
+const lumTarget = new Float32Array(N).fill(1);   // eased toward each frame
+
+DATA.nodes.forEach((n, i) => {
+  positions[i * 3]     = n.x * SCALE;
+  positions[i * 3 + 1] = n.y * SCALE;
+  positions[i * 3 + 2] = n.z * SCALE;
+  const c = new THREE.Color("#" + n.c);
+  colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
+  sizes[i] = 2.2 + Math.sqrt(n.in) * 2.4 + Math.min(1.5, (n.words || 0) / 1500);
+  seeds[i] = Math.random() * Math.PI * 2;
+  tagFlags[i] = (n.type === "tag") ? 1 : 0;
+});
+
+const noteGeo = new THREE.BufferGeometry();
+noteGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+noteGeo.setAttribute('color',    new THREE.BufferAttribute(colors, 3));
+noteGeo.setAttribute('size',     new THREE.BufferAttribute(sizes, 1));
+noteGeo.setAttribute('seed',     new THREE.BufferAttribute(seeds, 1));
+noteGeo.setAttribute('tagf',     new THREE.BufferAttribute(tagFlags, 1));
+noteGeo.setAttribute('lum',      new THREE.BufferAttribute(lums, 1));
+
+const noteMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 }, uBreathe: { value: PARAMS.breathe.v } },
+  vertexShader: `
+    attribute float size; attribute float seed; attribute float lum; attribute float tagf;
+    varying vec3 vColor; varying float vLum; varying float vDepth; varying float vTag;
+    uniform float uTime; uniform float uBreathe;
+    void main() {
+      vColor = color; vLum = lum; vTag = tagf;
+      float rate = mix(0.9, 0.45, tagf);
+      float breathe = 1.0 + uBreathe * sin(uTime * rate + seed);
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      vDepth = -mv.z;
+      gl_PointSize = size * breathe * (320.0 / -mv.z) * (1.0 + (lum - 1.0) * 0.18);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: `
+    varying vec3 vColor; varying float vLum; varying float vDepth; varying float vTag;
+    void main() {
+      vec2 uv = gl_PointCoord - 0.5;
+      float d = length(uv) * 2.0;
+      if (d > 1.0) discard;
+      float core = exp(-d * d * 9.0);
+      float halo = exp(-d * 2.6) * 0.5;
+      float fog = clamp(1.0 - (vDepth - 200.0) / 600.0, 0.25, 1.0);
+      float whiteCore = core * core * 0.55 * (1.0 - vTag);
+      float tagCore   = core * 0.8 * vTag;
+      vec3 col = vColor * (core * 1.6 + halo + tagCore) + vec3(1.0) * whiteCore;
+      gl_FragColor = vec4(col * vLum * fog, 1.0);
+    }`,
+  vertexColors: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  transparent: true
+});
+const notePoints = new THREE.Points(noteGeo, noteMat);
+scene.add(notePoints);
+
+// ================= Dust nebula ==================================
+const ND = 9000;
+const dpos = new Float32Array(ND * 3);
+const dseed = new Float32Array(ND);
+const dcol = new Float32Array(ND * 3);
+for (let i = 0; i < ND; i++) {
+  const ref = DATA.nodes[(Math.random() * N) | 0];
+  const spread = 0.35 + Math.random() * 0.5;
+  dpos[i * 3]     = (ref.x + (Math.random() - 0.5) * spread) * SCALE;
+  dpos[i * 3 + 1] = (ref.y + (Math.random() - 0.5) * spread) * SCALE;
+  dpos[i * 3 + 2] = (ref.z + (Math.random() - 0.5) * spread) * SCALE;
+  dseed[i] = Math.random() * Math.PI * 2;
+  const c = new THREE.Color("#" + ref.c).lerp(new THREE.Color(0x8888aa), 0.6);
+  dcol[i * 3] = c.r; dcol[i * 3 + 1] = c.g; dcol[i * 3 + 2] = c.b;
+}
+const dustGeo = new THREE.BufferGeometry();
+dustGeo.setAttribute('position', new THREE.BufferAttribute(dpos, 3));
+dustGeo.setAttribute('color',    new THREE.BufferAttribute(dcol, 3));
+dustGeo.setAttribute('seed',     new THREE.BufferAttribute(dseed, 1));
+const dustMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 } },
+  vertexShader: `
+    attribute float seed; varying vec3 vColor; varying float vTw;
+    uniform float uTime;
+    void main() {
+      vColor = color;
+      vTw = 0.5 + 0.5 * sin(uTime * 0.4 + seed * 3.0);
+      vec3 p = position;
+      p.x += sin(uTime * 0.05 + seed) * 4.0;
+      p.y += cos(uTime * 0.04 + seed * 1.7) * 4.0;
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      gl_PointSize = 1.6 * (320.0 / -mv.z);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: `
+    varying vec3 vColor; varying float vTw;
+    void main() {
+      vec2 uv = gl_PointCoord - 0.5;
+      float d = length(uv) * 2.0;
+      if (d > 1.0) discard;
+      float a = exp(-d * d * 6.0) * 0.10 * vTw;
+      gl_FragColor = vec4(vColor * a, 1.0);
+    }`,
+  vertexColors: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  transparent: true
+});
+scene.add(new THREE.Points(dustGeo, dustMat));
+
+// ================= Edge threads (curved) ========================
+const SEG = 12;
+const epos = [], ecol = [];
+const va = new THREE.Vector3(), vb = new THREE.Vector3(), vm = new THREE.Vector3();
+EDGES.forEach(([a, b]) => {
+  va.set(a.x, a.y, a.z).multiplyScalar(SCALE);
+  vb.set(b.x, b.y, b.z).multiplyScalar(SCALE);
+  vm.addVectors(va, vb).multiplyScalar(0.5);
+  vm.add(vm.clone().normalize().multiplyScalar(va.distanceTo(vb) * 0.14));
+  const ca = new THREE.Color("#" + a.c), cb = new THREE.Color("#" + b.c);
+  let prev = null;
+  for (let s = 0; s <= SEG; s++) {
+    const t = s / SEG;
+    const p = new THREE.Vector3()
+      .copy(va).multiplyScalar((1 - t) * (1 - t))
+      .addScaledVector(vm, 2 * (1 - t) * t)
+      .addScaledVector(vb, t * t);
+    if (prev) {
+      epos.push(prev.x, prev.y, prev.z, p.x, p.y, p.z);
+      const c = ca.clone().lerp(cb, t);
+      ecol.push(c.r, c.g, c.b, c.r, c.g, c.b);
+    }
+    prev = p;
+  }
+});
+const NEV = EDGES.length * SEG * 2;              // total edge vertices
+const ealpha     = new Float32Array(NEV).fill(1); // current
+const ealphaTgt  = new Float32Array(NEV).fill(1); // target
+const edgeVertRange = [];
+for (let e = 0; e < EDGES.length; e++) edgeVertRange.push([e * SEG * 2, (e + 1) * SEG * 2]);
+
+const edgeGeo = new THREE.BufferGeometry();
+edgeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(epos), 3));
+edgeGeo.setAttribute('color',    new THREE.BufferAttribute(new Float32Array(ecol), 3));
+edgeGeo.setAttribute('alpha',    new THREE.BufferAttribute(ealpha, 1));
+const edgeMat = new THREE.ShaderMaterial({
+  uniforms: { uBase: { value: PARAMS.threadBase.v } },
+  vertexShader: `
+    attribute float alpha; varying vec3 vColor; varying float vA;
+    void main() {
+      vColor = color; vA = alpha;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: `
+    uniform float uBase; varying vec3 vColor; varying float vA;
+    void main() { gl_FragColor = vec4(vColor * uBase * vA, 1.0); }`,
+  vertexColors: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  transparent: true
+});
+scene.add(new THREE.LineSegments(edgeGeo, edgeMat));
+
+// ================= Hub labels (billboard sprites) ===============
+const hubs = [...DATA.nodes].sort((a, b) => b.in - a.in)
+  .slice(0, Math.max(6, N * 0.04 | 0));
+const hubSprites = [];
+function makeLabelSprite(text, hex) {
+  const cv = document.createElement('canvas');
+  const cx = cv.getContext('2d');
+  cx.font = '500 26px "Segoe UI", sans-serif';
+  cv.width = Math.ceil(cx.measureText(text).width) + 16;
+  cv.height = 40;
+  cx.font = '500 26px "Segoe UI", sans-serif';
+  cx.fillStyle = '#' + hex;
+  cx.textBaseline = 'middle';
+  cx.fillText(text, 8, 20);
+  const tex = new THREE.CanvasTexture(cv);
+  const mat = new THREE.SpriteMaterial({
+    map: tex, transparent: true, opacity: 0.32,
+    depthWrite: false, blending: THREE.AdditiveBlending
+  });
+  const sp = new THREE.Sprite(mat);
+  sp.scale.set(cv.width * 0.09, cv.height * 0.09, 1);
+  return sp;
+}
+hubs.forEach(n => {
+  const sp = makeLabelSprite(n.id, n.c);
+  sp.position.set(n.x * SCALE, n.y * SCALE + 3.5, n.z * SCALE);
+  sp.userData.i = n._i;
+  sp.userData.opTarget = 0.32;
+  scene.add(sp);
+  hubSprites.push(sp);
+});
+
+// ================= Bloom ========================================
+const composer = new THREE.EffectComposer(renderer);
+composer.addPass(new THREE.RenderPass(scene, camera));
+const bloom = new THREE.UnrealBloomPass(
+  new THREE.Vector2(innerWidth, innerHeight),
+  PARAMS.bloomStrength.v, PARAMS.bloomRadius.v, 0.0);
+composer.addPass(bloom);
+
+// ================= Camera: auto-orbit + inertia =================
+const cam = { theta: 0.6, phi: 1.15, dist: 320,
+              thetaT: 0.6, phiT: 1.15, distT: 320,
+              vTheta: 0, vPhi: 0, autoW: 1 };
+let dragging = false, lx = 0, ly = 0;
+renderer.domElement.addEventListener('mousedown', e => {
+  dragging = true; lx = e.clientX; ly = e.clientY;
+});
+addEventListener('mouseup', () => dragging = false);
+addEventListener('mousemove', e => {
+  if (dragging) {
+    const dx = (e.clientX - lx) * 0.004;
+    const dy = (e.clientY - ly) * 0.004;
+    cam.thetaT += dx;
+    cam.phiT = Math.max(0.15, Math.min(Math.PI - 0.15, cam.phiT + dy));
+    cam.vTheta = dx; cam.vPhi = dy;       // remembered for release inertia
+  }
+  lx = e.clientX; ly = e.clientY;
+  mouseNDC.x = (e.clientX / innerWidth) * 2 - 1;
+  mouseNDC.y = -(e.clientY / innerHeight) * 2 + 1;
+});
+renderer.domElement.addEventListener('wheel', e => {
+  e.preventDefault();
+  cam.distT = Math.max(60, Math.min(900, cam.distT * (e.deltaY > 0 ? 1.08 : 0.93)));
+}, { passive: false });
+
+// ================= Hover spotlight (brighten, never dim) ========
+const raycaster = new THREE.Raycaster();
+raycaster.params.Points.threshold = 4;
+const mouseNDC = new THREE.Vector2(-2, -2);
+let hoverIdx = -1;
+const hoverLabel = document.getElementById('hoverlabel');
+const detail = document.getElementById('detail');
+
+function setSpotlightTargets(idx) {
+  lumTarget.fill(1);
+  ealphaTgt.fill(1);
+  hubSprites.forEach(sp => sp.userData.opTarget = 0.32);
+  if (idx === -1) {
+    hoverLabel.style.display = 'none';
+    detail.textContent = '';
+    return;
+  }
+  const nb = neighbors[idx];
+  lumTarget[idx] = PARAMS.starBoost.v;
+  nb.forEach(i => lumTarget[i] = 1 + (PARAMS.starBoost.v - 1) * 0.6);
+  for (let e = 0; e < EDGES.length; e++) {
+    const [a, b] = EDGES[e];
+    if (a._i === idx || b._i === idx) {
+      const [s, end] = edgeVertRange[e];
+      for (let k = s; k < end; k++) ealphaTgt[k] = PARAMS.threadBoost.v;
+    }
+  }
+  hubSprites.forEach(sp => {
+    if (sp.userData.i === idx || nb.has(sp.userData.i)) sp.userData.opTarget = 0.6;
+  });
+  const n = DATA.nodes[idx];
+  detail.textContent = (n.type === "tag")
+    ? n.id + '   ·   tag   ·   used in ' + n.in + ' notes'
+    : n.id + '   ·   ' + n.folder + '   ·   ' +
+      n.in + ' in / ' + n.out + ' out   ·   ' + n.words + ' words';
+}
+
+// ================= Main loop ====================================
+const clock = new THREE.Clock();
+let simTime = 0;
+let capturing = false;
+
+addEventListener('resize', () => {
+  if (capturing) return;
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+});
+
+// One simulation+render step. dt in seconds. Deterministic for fixed dt.
+function step(dt) {
+  simTime += dt;
+  noteMat.uniforms.uTime.value = simTime;
+  dustMat.uniforms.uTime.value = simTime;
+
+  const f = dt * 60;   // scale per-frame physics to the timestep
+  cam.autoW += ((dragging ? 0 : 1) - cam.autoW) * 0.03 * f;
+  cam.thetaT += cam.autoW * 0.001 * PARAMS.orbitSpeed.v * f;
+  if (!dragging) {                       // release inertia drives the targets
+    cam.thetaT += cam.vTheta * f;
+    cam.phiT = Math.max(0.15, Math.min(Math.PI - 0.15, cam.phiT + cam.vPhi * f));
+    cam.vTheta *= Math.pow(0.92, f); cam.vPhi *= Math.pow(0.92, f);
+  }
+  // the camera itself eases toward its targets — heavy, damped, smooth
+  const ck = 1 - Math.pow(1 - 0.12, f);
+  cam.theta += (cam.thetaT - cam.theta) * ck;
+  cam.phi   += (cam.phiT   - cam.phi)   * ck;
+  cam.dist  += (cam.distT  - cam.dist)  * ck;
+
+  camera.position.set(
+    cam.dist * Math.sin(cam.phi) * Math.cos(cam.theta),
+    cam.dist * Math.cos(cam.phi),
+    cam.dist * Math.sin(cam.phi) * Math.sin(cam.theta));
+  camera.lookAt(0, 0, 0);
+
+  if (!dragging) {
+    raycaster.setFromCamera(mouseNDC, camera);
+    const hits = raycaster.intersectObject(notePoints);
+    const idx = hits.length ? hits[0].index : -1;
+    if (idx !== hoverIdx) { hoverIdx = idx; setSpotlightTargets(idx); }
+    if (idx !== -1) {
+      const n = DATA.nodes[idx];
+      const p = new THREE.Vector3(n.x * SCALE, n.y * SCALE, n.z * SCALE).project(camera);
+      hoverLabel.style.display = 'block';
+      hoverLabel.style.left = ((p.x * 0.5 + 0.5) * innerWidth) + 'px';
+      hoverLabel.style.top  = ((-p.y * 0.5 + 0.5) * innerHeight) + 'px';
+      hoverLabel.textContent = n.id;
+    }
+  }
+
+  // ease all luminosities toward their targets — the smoothness lives here
+  const k = 1 - Math.pow(1 - PARAMS.ease.v, f);
+  const lumAttr = noteGeo.attributes.lum;
+  for (let i = 0; i < N; i++) lums[i] += (lumTarget[i] - lums[i]) * k;
+  lumAttr.needsUpdate = true;
+  const aAttr = edgeGeo.attributes.alpha;
+  for (let i = 0; i < NEV; i++) ealpha[i] += (ealphaTgt[i] - ealpha[i]) * k;
+  aAttr.needsUpdate = true;
+  hubSprites.forEach(sp => {
+    const d = sp.position.distanceTo(camera.position);
+    const fade = Math.max(0, Math.min(1, (cam.dist * 1.35 - d) / (cam.dist * 0.5)));
+    const target = sp.userData.opTarget * fade;
+    sp.material.opacity += (target - sp.material.opacity) * k;
+  });
+
+  composer.render();
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  if (capturing) {                              // capture: render with hover
+    const dt = Math.min(clock.getDelta(), 0.1);
+    step(dt);
+    return;
+  }
+  const dt = Math.min(clock.getDelta(), 0.1);  // clamp tab-switch spikes
+  step(dt);
+}
+animate();
+
+// ================= Video capture (press rec button) =============
+// Uses MediaRecorder + canvas.captureStream — works in any Chrome.
+// Records at the current canvas resolution in real-time, outputs a
+// downloadable high-bitrate WebM. Convert to H.264 afterward:
+//   ffmpeg -i capture.webm -c:v libx264 -preset slow -crf 17 -pix_fmt yuv420p out.mp4
+let cancelCapture = false;
+addEventListener('keydown', e => { if (e.key === 'Escape') cancelCapture = true; });
+
+async function startCapture() {
+  if (capturing) return;
+  console.log('startCapture called');
+
+  const capH = Math.round(PARAMS.capHeight.v);
+  const capW = Math.round(capH * 16 / 9 / 2) * 2;
+  const durMs = Math.round(PARAMS.capSeconds.v * 1000);
+  console.log('capturing', PARAMS.capSeconds.v + 's at', capW + 'x' + capH);
+
+  // switch to capture resolution
+  capturing = true;
+  cancelCapture = false;
+  recBtn.classList.add('active');
+  recBtn.textContent = 'esc to stop';
+
+  renderer.setPixelRatio(1);
+  renderer.setSize(capW, capH, false);
+  renderer.domElement.style.width = '100vw';
+  renderer.domElement.style.height = '100vh';
+  renderer.domElement.style.objectFit = 'contain';
+  composer.setSize(capW, capH);
+  bloom.setSize(capW, capH);
+  camera.aspect = capW / capH;
+  camera.updateProjectionMatrix();
+
+  // let the render loop run live at capture resolution
+  const stream = renderer.domElement.captureStream(60);
+  const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+    ? 'video/webm;codecs=vp9' : 'video/webm';
+  const recorder = new MediaRecorder(stream, {
+    mimeType,
+    videoBitsPerSecond: 60_000_000    // 60 Mbps — very high, preserves dark gradients
+  });
+  const chunks = [];
+  recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+
+  recorder.start();
+  const t0 = performance.now();
+
+  // live status updates
+  const statusInterval = setInterval(() => {
+    const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
+    detail.textContent = 'recording  ' + elapsed + 's / ' +
+      PARAMS.capSeconds.v + 's   ·   ' + capW + 'x' + capH + '   ·   esc to stop';
+  }, 200);
+
+  // wait for duration or cancel
+  await new Promise(resolve => {
+    const check = setInterval(() => {
+      if (cancelCapture || (performance.now() - t0) >= durMs) {
+        clearInterval(check);
+        resolve();
+      }
+    }, 100);
+  });
+  clearInterval(statusInterval);
+  recorder.stop();
+
+  // wait for final data
+  await new Promise(resolve => { recorder.onstop = resolve; });
+
+  // download
+  const blob = new Blob(chunks, { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = 'vault-galaxy-' + capW + 'x' + capH + '.webm';
+  a.click();
+  URL.revokeObjectURL(url);
+  detail.textContent = cancelCapture
+    ? 'recording cancelled — partial file downloaded'
+    : 'recording complete — file downloading';
+
+  // restore live view
+  capturing = false;
+  recBtn.classList.remove('active');
+  recBtn.textContent = 'rec';
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.domElement.style.objectFit = '';
+  renderer.domElement.style.width = '';
+  renderer.domElement.style.height = '';
+  composer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  clock.getDelta();
+}
+</script>
+</body>
+</html>
